@@ -1,0 +1,7 @@
+grade;status;frame_inicio;frame_fim;data_hora_inicio;data_hora_fim;frames_nitidos;frames_borrados;posicoes_amostradas;posicoes_avaliadas;posicoes_presentes;posicoes_ausentes;observacao;defeitos
+1;DESCARTADA;521;521;2026-11-30 17:03:29.681;2026-11-30 17:03:29.682;1;0;24;0;0;0;poucos frames visíveis: 1/5;
+2;DESCARTADA;561;562;2026-11-30 17:03:31.177;2026-11-30 17:03:31.230;2;0;48;0;0;0;poucos frames visíveis: 2/5;
+3;DESCARTADA;638;639;2026-11-30 17:03:33.790;2026-11-30 17:03:33.836;2;0;48;0;0;0;poucos frames visíveis: 2/5;
+4;DESCARTADA;1045;1045;2026-11-30 17:03:48.407;2026-11-30 17:03:48.407;1;0;24;0;0;0;poucos frames visíveis: 1/5;
+5;DESCARTADA;1256;1256;2026-11-30 17:03:57.383;2026-11-30 17:03:57.383;1;0;24;0;0;0;poucos frames visíveis: 1/5;
+6;DESCARTADA;2044;2044;2026-11-30 17:04:26.507;2026-11-30 17:04:26.507;1;0;24;0;0;0;poucos frames visíveis: 1/5;

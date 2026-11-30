@@ -1,0 +1,391 @@
+import os
+import csv
+import datetime
+import cv2
+import numpy as np
+
+# ======================= CONFIGURAÇÕES (ajuste aqui) =======================
+NOME_VIDEO = 'video1.mp4'
+MOSTRAR_JANELAS = True
+
+COLUNAS, LINHAS = 4, 6              # 24 posições por grade
+TAM_GRADE = (400, 600)              # (largura, altura) padrão após o recorte
+MARGEM_INTERNA = 0.06               # corta a borda da grade (fração do tamanho)
+
+AREA_MINIMA = 100000                # área mínima pra considerar que é uma grade
+MARGEM_BORDA = 5                    # grade encostando na borda do frame = incompleta
+AMARELO = ((15, 90, 90), (32, 255, 255))
+
+LIMIAR_CELULA_VAZIA = 600           # pixels brancos abaixo disso = posição vazia
+LIMIAR_MARCA_GARRAFA = 80           # área mínima do gargalo escuro na célula
+FRAMES_SEM_GRADE = 10               # frames sem grade pra encerrar a sessão
+MIN_FRAMES_VISIVEIS = 5             # menos frames que isso = ruído, descarta a sessão
+MIN_FRAMES_NITIDOS = 3              # menos frames nítidos que isso = grade NÃO INSPECIONADA
+
+# Filtro de borrão para o recorte redimensionado da grade.
+# Ajustado aos valores observados no video1.mp4 (82.7 a 132.2).
+LIMIAR_NITIDEZ = 80
+PERCENTUAL_VOTOS = 0.5              # % de frames em que a posição precisa falhar
+
+kernelGrade = np.ones((7, 7), np.uint8)
+kernelCelula = np.ones((3, 3), np.uint8)
+
+
+def data_hora_agora():
+    return datetime.datetime.now().isoformat(sep=' ', timespec='milliseconds')
+
+
+# ============================ ETAPA 2: achar grade ============================
+def achar_grade(img):
+    """Devolve (x, y, w, h) da maior grade completa no frame, ou None."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mascara = cv2.inRange(hsv, AMARELO[0], AMARELO[1])
+    mascara = cv2.morphologyEx(mascara, cv2.MORPH_CLOSE, kernelGrade, iterations=2)
+    mascara = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernelGrade)
+    contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    altura, largura = img.shape[:2]
+    melhor = None
+    for c in contornos:
+        if cv2.contourArea(c) < AREA_MINIMA:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        completa = (x > MARGEM_BORDA and y > MARGEM_BORDA and
+                    x + w < largura - MARGEM_BORDA and y + h < altura - MARGEM_BORDA)
+        if completa and (melhor is None or w * h > melhor[2] * melhor[3]):
+            melhor = (x, y, w, h)
+    return melhor
+
+
+# ===================== ETAPA 4: dividir em 24 posições =====================
+def gerar_celulas():
+    """Mesma ideia das 'vagas', mas calculadas pela matriz em vez de à mão."""
+    larg, alt = TAM_GRADE
+    mx, my = int(larg * MARGEM_INTERNA), int(alt * MARGEM_INTERNA)
+    lc = (larg - 2 * mx) // COLUNAS
+    ac = (alt - 2 * my) // LINHAS
+    celulas = []
+    for lin in range(LINHAS):
+        for col in range(COLUNAS):
+            celulas.append([mx + col * lc, my + lin * ac, lc, ac])
+    return celulas
+
+CELULAS = gerar_celulas()
+
+
+def preparar(grade):
+    """Mesmo pré-processamento do contador de vagas."""
+    cinza = cv2.cvtColor(grade, cv2.COLOR_BGR2GRAY)
+    th = cv2.adaptiveThreshold(cinza, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                               cv2.THRESH_BINARY_INV, 25, 16)
+    blur = cv2.medianBlur(th, 5)
+    return cv2.dilate(blur, kernelCelula)
+
+
+def nitidez(imagem):
+    """Variância do Laplaciano: quanto menor, mais borrada a imagem."""
+    cinza = cv2.cvtColor(imagem, cv2.COLOR_BGR2GRAY)
+    return cv2.Laplacian(cinza, cv2.CV_64F).var()
+
+
+def analisar_grade(grade):
+    """Devolve contagens, posições vazias e imagem processada."""
+    proc = preparar(grade)
+    contagens = []
+    vazias = []
+    for x, y, w, h in CELULAS:
+        qt = cv2.countNonZero(proc[y:y + h, x:x + w])
+        contagens.append(qt)
+
+        celula = grade[y:y + h, x:x + w]
+        cinza = cv2.cvtColor(celula, cv2.COLOR_BGR2GRAY)
+        topo = cinza[int(h * 0.03):int(h * 0.55), int(w * 0.08):int(w * 0.92)]
+        marca = cv2.inRange(topo, 0, 100)
+        marca = cv2.morphologyEx(marca, cv2.MORPH_OPEN, kernelCelula)
+        _, _, estatisticas, _ = cv2.connectedComponentsWithStats(marca)
+        tem_garrafa = np.any(
+            estatisticas[1:, cv2.CC_STAT_AREA] >= LIMIAR_MARCA_GARRAFA)
+        vazias.append(qt < LIMIAR_CELULA_VAZIA and not tem_garrafa)
+    return contagens, vazias, proc
+
+
+# TODO (próximas etapas): você escreve estas duas
+def sem_tampa(celula_img):
+    return False
+
+def casco_quebrado(celula_img):
+    return False
+
+
+# ============================ ETAPA 5: relatório ============================
+def fechar_sessao(sessao, registros, pasta_rel):
+    nitidos, borrados = sessao['frames'], sessao['borrados']
+    registro = {
+        'id': sessao['id'],
+        'frame_inicio': sessao['frame_inicio'],
+        'frame_fim': sessao['frame_fim'],
+        'data_hora_inicio': sessao['data_hora_inicio'],
+        'data_hora_fim': sessao['data_hora_fim'],
+        'visualizacoes': sessao['visualizacoes'],
+        'frames_nitidos': nitidos,
+        'frames_borrados': borrados,
+        'posicoes_amostradas': nitidos * LINHAS * COLUNAS,
+        'posicoes': [],
+        'posicoes_avaliadas': 0,
+        'posicoes_presentes': 0,
+        'posicoes_ausentes': 0,
+        'observacao': '',
+        'defeitos': [],
+    }
+
+    visiveis_suficientes = nitidos + borrados >= MIN_FRAMES_VISIVEIS
+    inspecionada = visiveis_suficientes and nitidos >= MIN_FRAMES_NITIDOS
+    if not visiveis_suficientes:
+        registro['status'] = 'DESCARTADA'
+        registro['observacao'] = (
+            f'poucos frames visíveis: {nitidos + borrados}/{MIN_FRAMES_VISIVEIS}')
+    elif not inspecionada:
+        registro['status'] = 'NAO_INSPECIONADA'
+        registro['observacao'] = (
+            f'poucos frames nítidos: {nitidos}/{MIN_FRAMES_NITIDOS}')
+
+    posicoes_ruins = []
+    for i in range(LINHAS * COLUNAS):
+        votos_ausencia = int(sessao['votos_vazia'][i])
+        proporcao = votos_ausencia / nitidos if nitidos else None
+        if inspecionada:
+            ausente = proporcao >= PERCENTUAL_VOTOS
+            resultado = 'AUSENTE' if ausente else 'PRESENTE'
+            if ausente:
+                lin, col = divmod(i, COLUNAS)
+                registro['defeitos'].append(
+                    f'posição {i + 1} (linha {lin + 1}, coluna {col + 1}): '
+                    f'garrafa faltando ({proporcao:.0%} dos frames)')
+                posicoes_ruins.append(i)
+        else:
+            resultado = registro['status']
+
+        lin, col = divmod(i, COLUNAS)
+        registro['posicoes'].append({
+            'posicao': i + 1,
+            'linha': lin + 1,
+            'coluna': col + 1,
+            'votos_presenca': nitidos - votos_ausencia,
+            'votos_ausencia': votos_ausencia,
+            'percentual_ausencia': proporcao,
+            'pixels_medio': sessao['soma_pixels'][i] / nitidos if nitidos else None,
+            'resultado': resultado,
+        })
+
+    if inspecionada:
+        registro['status'] = 'REPROVADA' if posicoes_ruins else 'OK'
+        registro['posicoes_avaliadas'] = LINHAS * COLUNAS
+        registro['posicoes_ausentes'] = len(posicoes_ruins)
+        registro['posicoes_presentes'] = LINHAS * COLUNAS - len(posicoes_ruins)
+
+    registros.append(registro)
+
+    img = sessao['melhor_img'].copy()
+    cores = {'PRESENTE': (0, 255, 0), 'AUSENTE': (0, 0, 255)}
+    for celula, posicao in zip(CELULAS, registro['posicoes']):
+        x, y, w, h = celula
+        cor = cores.get(posicao['resultado'], (128, 128, 128))
+        cv2.rectangle(img, (x, y), (x + w, y + h), cor, 3)
+    cv2.putText(img, f'G{registro["id"]} {registro["status"]} '
+                     f'N:{nitidos} B:{borrados}', (5, 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+    caminho_img = os.path.join(pasta_rel, f'grade_{sessao["id"]}.jpg')
+    if not cv2.imwrite(caminho_img, img):
+        raise OSError(f'Não foi possível salvar a imagem de análise: {caminho_img}')
+
+
+def salvar_relatorio(registros, pasta_rel, frames_lidos):
+    with open(os.path.join(pasta_rel, 'relatorio.csv'), 'w', newline='', encoding='utf-8') as f:
+        escritor = csv.writer(f, delimiter=';')
+        escritor.writerow(['grade', 'status', 'frame_inicio', 'frame_fim',
+                           'data_hora_inicio', 'data_hora_fim',
+                           'frames_nitidos', 'frames_borrados', 'posicoes_amostradas',
+                           'posicoes_avaliadas',
+                           'posicoes_presentes', 'posicoes_ausentes', 'observacao', 'defeitos'])
+        for r in registros:
+            escritor.writerow([r['id'], r['status'], r['frame_inicio'], r['frame_fim'],
+                               r['data_hora_inicio'], r['data_hora_fim'],
+                               r['frames_nitidos'], r['frames_borrados'],
+                               r['posicoes_amostradas'], r['posicoes_avaliadas'],
+                               r['posicoes_presentes'],
+                               r['posicoes_ausentes'], r['observacao'],
+                               ' | '.join(r['defeitos'])])
+
+    with open(os.path.join(pasta_rel, 'visualizacoes_grades.csv'),
+              'w', newline='', encoding='utf-8') as f:
+        escritor = csv.writer(f, delimiter=';')
+        escritor.writerow(['grade', 'frame', 'data_hora', 'nitido'])
+        for r in registros:
+            for visualizacao in r['visualizacoes']:
+                escritor.writerow([
+                    r['id'],
+                    visualizacao['frame'],
+                    visualizacao['data_hora'],
+                    'SIM' if visualizacao['nitido'] else 'NAO',
+                ])
+
+    with open(os.path.join(pasta_rel, 'analise_posicoes.csv'),
+              'w', newline='', encoding='utf-8') as f:
+        escritor = csv.writer(f, delimiter=';')
+        escritor.writerow(['grade', 'status_grade', 'posicao', 'linha', 'coluna',
+                           'frames_nitidos', 'votos_presenca', 'votos_ausencia',
+                           'percentual_ausencia', 'pixels_brancos_medio', 'resultado'])
+        for r in registros:
+            for p in r['posicoes']:
+                escritor.writerow([
+                    r['id'], r['status'], p['posicao'], p['linha'], p['coluna'],
+                    r['frames_nitidos'], p['votos_presenca'], p['votos_ausencia'],
+                    '' if p['percentual_ausencia'] is None
+                    else f'{p["percentual_ausencia"]:.1%}',
+                    '' if p['pixels_medio'] is None else f'{p["pixels_medio"]:.1f}',
+                    p['resultado'],
+                ])
+
+    analisadas = [r for r in registros if r['status'] in ('OK', 'REPROVADA')]
+    ok = sum(1 for r in analisadas if r['status'] == 'OK')
+    rep = sum(1 for r in analisadas if r['status'] == 'REPROVADA')
+    nao = sum(1 for r in registros if r['status'] == 'NAO_INSPECIONADA')
+    descartadas = sum(1 for r in registros if r['status'] == 'DESCARTADA')
+    frames_com_grade = sum(r['frames_nitidos'] + r['frames_borrados'] for r in registros)
+    frames_nitidos = sum(r['frames_nitidos'] for r in registros)
+    frames_borrados = sum(r['frames_borrados'] for r in registros)
+    posicoes_amostradas = sum(r['posicoes_amostradas'] for r in registros)
+    posicoes_avaliadas = sum(r['posicoes_avaliadas'] for r in registros)
+    presentes = sum(r['posicoes_presentes'] for r in registros)
+    ausentes = sum(r['posicoes_ausentes'] for r in registros)
+
+    with open(os.path.join(pasta_rel, 'relatorio.txt'), 'w', encoding='utf-8') as f:
+        f.write('ANÁLISE GERAL\n')
+        f.write(f'Frames lidos do vídeo: {frames_lidos}\n')
+        f.write(f'Sessões de grade detectadas: {len(registros)}\n')
+        f.write(f'Grades inspecionadas: {len(analisadas)} | OK: {ok} | Reprovadas: {rep}\n')
+        f.write(f'Não inspecionadas: {nao} | Descartadas como ruído: {descartadas}\n')
+        f.write(f'Frames com grade detectada: {frames_com_grade} '
+                f'| Nítidos: {frames_nitidos} | Borrados: {frames_borrados}\n')
+        f.write(f'Posições amostradas: {posicoes_amostradas}\n')
+        f.write(f'Posições com classificação final: {posicoes_avaliadas} '
+                f'| Garrafas presentes: {presentes} | Ausentes: {ausentes}\n\n')
+        f.write('DETALHE POR GRADE\n')
+        for r in registros:
+            f.write(f'Grade {r["id"]}: {r["status"]} '
+                    f'({r["frames_nitidos"]} frames nítidos, {r["frames_borrados"]} borrados)\n')
+            f.write(f'   - Visualização iniciada em: {r["data_hora_inicio"]}\n')
+            f.write(f'   - Visualização encerrada em: {r["data_hora_fim"]}\n')
+            f.write('   - Visualizações por frame:\n')
+            for visualizacao in r['visualizacoes']:
+                nitidez_texto = 'nítido' if visualizacao['nitido'] else 'borrado'
+                f.write(f'     Frame {visualizacao["frame"]}: '
+                        f'{visualizacao["data_hora"]} ({nitidez_texto})\n')
+            f.write(f'   - Posições amostradas: {r["posicoes_amostradas"]}\n')
+            f.write(f'   - Posições com classificação final: {r["posicoes_avaliadas"]} '
+                    f'| Presentes: {r["posicoes_presentes"]} '
+                    f'| Ausentes: {r["posicoes_ausentes"]}\n')
+            if r['observacao']:
+                f.write(f'   - {r["observacao"]}\n')
+            for d in r['defeitos']:
+                f.write(f'   - {d}\n')
+
+
+# ================================ PRINCIPAL ================================
+pasta = os.path.dirname(os.path.abspath(__file__))
+caminho = os.path.join(pasta, NOME_VIDEO)
+pasta_rel = os.path.join(pasta, 'relatorio')
+os.makedirs(pasta_rel, exist_ok=True)
+
+video = cv2.VideoCapture(caminho)
+if not video.isOpened():
+    print('Não foi possível abrir o vídeo.')
+    exit()
+
+registros = []
+sessao = None          # grade que está passando agora
+contadorId = 0
+numFrame = 0
+semGrade = 0
+
+while True:
+    check, img = video.read()
+    if not check or img is None:
+        break
+    numFrame += 1
+
+    caixa = achar_grade(img)
+    mostrarFrame = caixa is None
+
+    if caixa is not None:
+        semGrade = 0
+        x, y, w, h = caixa
+        grade = cv2.resize(img[y:y + h, x:x + w], TAM_GRADE)
+
+        if sessao is None:                       # entrou uma grade nova
+            contadorId += 1
+            agora = data_hora_agora()
+            sessao = {'id': contadorId, 'frame_inicio': numFrame, 'frame_fim': numFrame,
+                      'data_hora_inicio': agora, 'data_hora_fim': agora,
+                      'visualizacoes': [],
+                      'frames': 0, 'borrados': 0, 'votos_vazia': np.zeros(LINHAS * COLUNAS),
+                      'soma_pixels': np.zeros(LINHAS * COLUNAS),
+                      'melhor_img': grade, 'melhor_nitidez': 0}
+
+        sessao['frame_fim'] = numFrame
+        sessao['data_hora_fim'] = data_hora_agora()
+        valorNitidez = nitidez(grade)
+        nitido = valorNitidez >= LIMIAR_NITIDEZ
+        sessao['visualizacoes'].append({
+            'frame': numFrame,
+            'data_hora': sessao['data_hora_fim'],
+            'nitido': nitido,
+        })
+        cor = (0, 255, 0) if nitido else (0, 0, 255)
+
+        cv2.rectangle(img, (x, y), (x + w, y + h), cor, 3)
+        cv2.putText(img, f'GRADE {sessao["id"]}  nit={valorNitidez:.0f}', (x, max(y - 10, 25)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, cor, 2)
+
+        if nitido:
+            contagens, vazias, proc = analisar_grade(grade)
+            sessao['soma_pixels'] += contagens
+            for i, vazia in enumerate(vazias):
+                if vazia:
+                    sessao['votos_vazia'][i] += 1
+            sessao['frames'] += 1
+            if valorNitidez > sessao['melhor_nitidez']:
+                sessao['melhor_nitidez'], sessao['melhor_img'] = valorNitidez, grade
+                mostrarFrame = True
+                vis = grade.copy()
+                for (cx, cy, cw, ch), qt, vazia in zip(CELULAS, contagens, vazias):
+                    corCelula = (0, 0, 255) if vazia else (0, 255, 0)
+                    cv2.rectangle(vis, (cx, cy), (cx + cw, cy + ch), corCelula, 2)
+                    cv2.putText(vis, str(qt), (cx + 3, cy + 18),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+                if MOSTRAR_JANELAS:
+                    cv2.imshow('celulas', vis)
+                    cv2.imshow('celulas TH', proc)
+        else:
+            sessao['borrados'] += 1              # frame borrado: não vota
+            contagens, proc = None, None
+
+    else:
+        semGrade += 1
+        if sessao is not None and semGrade >= FRAMES_SEM_GRADE:
+            fechar_sessao(sessao, registros, pasta_rel)
+            sessao = None
+
+    if MOSTRAR_JANELAS:
+        if mostrarFrame:
+            cv2.imshow('video', cv2.resize(img, None, fx=0.7, fy=0.7))
+        if cv2.waitKey(10) & 0xFF == ord('q'):
+            break
+
+if sessao is not None:
+    fechar_sessao(sessao, registros, pasta_rel)
+
+salvar_relatorio(registros, pasta_rel, numFrame)
+video.release()
+cv2.destroyAllWindows()
+print(f'Pronto: {len(registros)} grades. Relatório em: {pasta_rel}')
