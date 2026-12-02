@@ -20,13 +20,11 @@ COLUNAS, LINHAS = 4, 6              # 24 posições por grade
 TAM_GRADE = (400, 600)              # (largura, altura) padrão após o recorte
 MARGEM_INTERNA = 0.06               # corta a borda da grade (fração do tamanho)
 
-AREA_MINIMA = 100000                # área mínima pra considerar que é uma grade
+AREA_MINIMA_ABSOLUTA = 10000        # evita confundir ruído pequeno com caixas
+AREA_MINIMA_FRACAO = 0.012          # mínimo relativo à resolução do frame
 MARGEM_BORDA = 5                    # grade encostando na borda do frame = incompleta
 SATURACAO_MINIMA = 35               # ignora áreas neutras; aceita qualquer matiz colorido
 
-LIMIAR_CELULA_VAZIA = 1800          # limite absoluto usado apenas como segurança
-LIMIAR_MARCA_GARRAFA = 80           # área mínima do gargalo escuro na célula
-PROPORCAO_CONTAGEM_AUSENTE = 0.72    # célula vazia tende a ter menos contorno que a média
 FRAMES_SEM_GRADE = 10               # frames sem grade pra encerrar a sessão
 MIN_FRAMES_VISIVEIS = 5             # menos frames que isso = ruído, descarta a sessão
 MIN_FRAMES_NITIDOS = 3              # menos frames nítidos que isso = grade NÃO INSPECIONADA
@@ -55,34 +53,51 @@ def achar_grades(img):
         superior = (min(179, h + th), min(255, s + ts), min(255, v + tv))
         mascaras = [cv2.inRange(hsv, inferior, superior)]
     else:
-        # Tenta primeiro a máscara colorida. A máscara neutra é usada separadamente
-        # como alternativa, evitando que o fundo cinza se misture às caixas.
         colorida = cv2.inRange(
             hsv, (0, SATURACAO_MINIMA, 40), (179, 255, 255))
         cinza = cv2.inRange(hsv, (0, 0, 20), (179, 24, 245))
-        mascaras = [colorida, cinza]
+        apagada = cv2.inRange(hsv, (0, 25, 20), (179, 34, 220))
+        mascaras = [colorida, cinza, apagada]
 
     altura, largura = img.shape[:2]
-    grades = []
+    area_minima = max(
+        AREA_MINIMA_ABSOLUTA,
+        int(altura * largura * AREA_MINIMA_FRACAO),
+    )
+    candidatas = []
     for mascara in mascaras:
+        mascara = mascara.copy()
         mascara = cv2.morphologyEx(
             mascara, cv2.MORPH_CLOSE, kernelGrade, iterations=2)
         mascara = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernelCelula)
         contornos, _ = cv2.findContours(
             mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for c in contornos:
-            if cv2.contourArea(c) < AREA_MINIMA:
-                continue
             x, y, w, h = cv2.boundingRect(c)
-            completa = (x > MARGEM_BORDA and y > MARGEM_BORDA and
-                        x + w < largura - MARGEM_BORDA and
-                        y + h < altura - MARGEM_BORDA)
-            if completa:
-                caixa = (x, y, w, h)
-                if caixa not in grades:
-                    grades.append(caixa)
-        if grades:
-            break
+            area_caixa = w * h
+            proporcao = w / float(h) if h else 0
+            if (area_caixa < area_minima or
+                    not 0.4 <= proporcao <= 2.5):
+                continue
+            ocupa_frame = (x <= MARGEM_BORDA and y <= MARGEM_BORDA and
+                           x + w >= largura - MARGEM_BORDA and
+                           y + h >= altura - MARGEM_BORDA)
+            if not ocupa_frame:
+                candidatas.append((area_caixa, (x, y, w, h)))
+
+    grades = []
+    for _, caixa in sorted(candidatas, reverse=True):
+        x, y, w, h = caixa
+        sobreposicao = False
+        for gx, gy, gw, gh in grades:
+            intersecao = max(0, min(x + w, gx + gw) - max(x, gx)) * \
+                max(0, min(y + h, gy + gh) - max(y, gy))
+            uniao = w * h + gw * gh - intersecao
+            if uniao and intersecao / float(uniao) >= 0.6:
+                sobreposicao = True
+                break
+        if not sobreposicao:
+            grades.append(caixa)
     return sorted(grades, key=lambda caixa: (caixa[1], caixa[0]))
 
 
@@ -162,17 +177,19 @@ def detectar_garrafa_celula(celula_img):
 
     cinza = cv2.cvtColor(celula_img, cv2.COLOR_BGR2GRAY)
     cinza = cv2.GaussianBlur(cinza, (5, 5), 1)
-
-    menor_dimensao = min(h, w)
+    x0, x1 = int(w * 0.08), int(w * 0.92)
+    y0, y1 = int(h * 0.02), int(h * 0.72)
+    regiao_boca = cinza[y0:y1, x0:x1]
+    menor_dimensao = min(regiao_boca.shape[:2])
     circulos = cv2.HoughCircles(
-        cinza,
+        regiao_boca,
         cv2.HOUGH_GRADIENT,
         dp=1.2,
-        minDist=max(12, int(menor_dimensao * 0.30)),
+        minDist=max(8, int(menor_dimensao * 0.25)),
         param1=100,
-        param2=18,
-        minRadius=max(8, int(menor_dimensao * 0.18)),
-        maxRadius=max(10, int(menor_dimensao * 0.48)),
+        param2=16,
+        minRadius=max(5, int(menor_dimensao * 0.10)),
+        maxRadius=max(8, int(menor_dimensao * 0.38)),
     )
     if circulos is not None:
         return True
@@ -193,23 +210,6 @@ def detectar_garrafa_celula(celula_img):
         proporcao_saturada >= 0.08 and proporcao_borda >= 0.04
 
 
-def calcular_limiar_adaptativo(contagens):
-    """Separa grupos de contagens pelo maior intervalo entre dois níveis."""
-    if len(contagens) < 6:
-        return LIMIAR_CELULA_VAZIA
-
-    ordenadas = np.sort(np.asarray(contagens, dtype=np.float32))
-    intervalos = np.diff(ordenadas)
-    indice = int(np.argmax(intervalos))
-    salto = float(intervalos[indice])
-    baixa = float(ordenadas[indice])
-    alta = float(ordenadas[indice + 1])
-
-    if indice >= 1 and salto >= max(350.0, alta * 0.18):
-        return (baixa + alta) / 2.0
-    return LIMIAR_CELULA_VAZIA
-
-
 def analisar_grade(grade, celulas):
     """Devolve contagens, posições vazias e imagem processada."""
     proc = preparar(grade)
@@ -220,24 +220,11 @@ def analisar_grade(grade, celulas):
     for x, y, w, h in celulas:
         qt = cv2.countNonZero(proc[y:y + h, x:x + w])
         contagens.append(qt)
-    limiar_adaptativo = calcular_limiar_adaptativo(contagens)
-    mediana = float(np.median(contagens))
-    limiar_relativo = mediana * PROPORCAO_CONTAGEM_AUSENTE
 
     for x, y, w, h in celulas:
-        qt = cv2.countNonZero(proc[y:y + h, x:x + w])
         celula = grade[y:y + h, x:x + w]
-        cinza = cv2.cvtColor(celula, cv2.COLOR_BGR2GRAY)
-        topo = cinza[int(h * 0.03):int(h * 0.55), int(w * 0.08):int(w * 0.92)]
-        marca = cv2.inRange(topo, 0, 100)
-        marca = cv2.morphologyEx(marca, cv2.MORPH_OPEN, kernelCelula)
-        _, _, estatisticas, _ = cv2.connectedComponentsWithStats(marca)
-        tem_garrafa = np.any(
-            estatisticas[1:, cv2.CC_STAT_AREA] >= LIMIAR_MARCA_GARRAFA)
-        tem_garrafa = tem_garrafa and detectar_garrafa_celula(celula)
-
-        contagem_baixa = qt < max(limiar_adaptativo, limiar_relativo)
-        vazias.append(not tem_garrafa or contagem_baixa)
+        tem_garrafa = detectar_garrafa_celula(celula)
+        vazias.append(not tem_garrafa)
         sem_tampas.append(not vazias[-1] and sem_tampa(celula))
         cascos_quebrados.append(not vazias[-1] and casco_quebrado(celula))
     return contagens, vazias, sem_tampas, cascos_quebrados, proc

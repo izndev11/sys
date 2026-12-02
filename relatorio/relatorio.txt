@@ -1,21 +1,48 @@
 ANÁLISE GERAL
-Frames lidos do vídeo: 672
+Frames lidos do vídeo: 2469
 Caixas analisadas: 7
-Caixas OK: 5
-Caixas com falha: 2
-Total de garrafas na caixa: 163
-Total de garrafas faltando: 5
+Caixas OK: 1
+Caixas com falha: 6
+Total de garrafas na caixa: 166
+Total de garrafas faltando: 2
 
 DETALHE POR CAIXA
 Caixa 1: 24 com garrafa, 0 faltando
+  - posição 2 (linha 1, coluna 2): garrafa sem tampa (80% dos frames)
 Caixa 2: 24 com garrafa, 0 faltando
-Caixa 3: 22 com garrafa, 2 faltando
-  - posição 3 (linha 1, coluna 3): garrafa faltando (100% dos frames)
-  - posição 17 (linha 3, coluna 5): garrafa faltando (100% dos frames)
-Caixa 4: 24 com garrafa, 0 faltando
-Caixa 5: 24 com garrafa, 0 faltando
+  - posição 1 (linha 1, coluna 1): garrafa sem tampa (60% dos frames)
+  - posição 2 (linha 1, coluna 2): garrafa sem tampa (80% dos frames)
+  - posição 2 (linha 1, coluna 2): casco quebrado ou papel em cima (80% dos frames)
+  - posição 4 (linha 1, coluna 4): casco quebrado ou papel em cima (60% dos frames)
+Caixa 3: DESCARTADA
+  - poucos frames visíveis: 4/5
+Caixa 4: DESCARTADA
+  - poucos frames visíveis: 4/5
+Caixa 5: DESCARTADA
+  - poucos frames visíveis: 4/5
 Caixa 6: 24 com garrafa, 0 faltando
-Caixa 7: 21 com garrafa, 3 faltando
-  - posição 19 (linha 4, coluna 1): garrafa faltando (100% dos frames)
-  - posição 20 (linha 4, coluna 2): garrafa faltando (100% dos frames)
-  - posição 21 (linha 4, coluna 3): garrafa faltando (100% dos frames)
+Caixa 7: DESCARTADA
+  - poucos frames visíveis: 1/5
+Caixa 8: DESCARTADA
+  - poucos frames visíveis: 2/5
+Caixa 9: 24 com garrafa, 0 faltando
+  - posição 4 (linha 1, coluna 4): casco quebrado ou papel em cima (100% dos frames)
+Caixa 10: NAO_INSPECIONADA
+  - poucos frames nítidos: 0/3
+Caixa 11: NAO_INSPECIONADA
+  - poucos frames nítidos: 1/3
+Caixa 12: 22 com garrafa, 2 faltando
+  - posição 1 (linha 1, coluna 1): garrafa sem tampa (83% dos frames)
+  - posição 2 (linha 1, coluna 2): garrafa faltando (50% dos frames)
+  - posição 5 (linha 2, coluna 1): garrafa faltando (50% dos frames)
+  - posição 24 (linha 6, coluna 4): garrafa sem tampa (50% dos frames)
+Caixa 13: 24 com garrafa, 0 faltando
+  - posição 2 (linha 1, coluna 2): casco quebrado ou papel em cima (72% dos frames)
+  - posição 10 (linha 3, coluna 2): casco quebrado ou papel em cima (50% dos frames)
+  - posição 23 (linha 6, coluna 3): casco quebrado ou papel em cima (59% dos frames)
+Caixa 14: DESCARTADA
+  - poucos frames visíveis: 4/5
+Caixa 15: 24 com garrafa, 0 faltando
+  - posição 20 (linha 5, coluna 4): casco quebrado ou papel em cima (67% dos frames)
+Caixa 16: DESCARTADA
+  - poucos frames visíveis: 3/5

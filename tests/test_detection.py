@@ -17,6 +17,28 @@ def desenhar_grade(imagem, x, y, largura, altura, cor):
         cv2.line(imagem, (x, cy), (x + largura, cy), cor, 6)
 
 
+def criar_celula_marrom(com_garrafa, centro_x=44, escala=1.0):
+    celula = np.full((88, 88, 3), (55, 68, 85), dtype=np.uint8)
+    cv2.line(celula, (0, 65), (87, 65), (80, 90, 110), 2)
+    if com_garrafa:
+        meia_largura = round(25 * escala)
+        cv2.rectangle(
+            celula, (centro_x - meia_largura, 18),
+            (centro_x + meia_largura, 87), (12, 22, 33), -1)
+        cv2.ellipse(celula, (centro_x, 22),
+                    (round(22 * escala), round(15 * escala)),
+                    0, 0, 360, (125, 135, 145), -1)
+        cv2.ellipse(celula, (centro_x, 22),
+                    (round(14 * escala), round(9 * escala)),
+                    0, 0, 360, (18, 24, 28), -1)
+        cv2.ellipse(celula, (centro_x, 22),
+                    (max(3, round(8 * escala)), max(2, round(5 * escala))),
+                    0, 0, 360, (5, 8, 9), -1)
+        cv2.line(celula, (centro_x - meia_largura + 4, 46),
+                 (centro_x + meia_largura - 4, 46), (70, 80, 95), 2)
+    return celula
+
+
 class DetectionTests(unittest.TestCase):
     def test_detecta_grade_em_cores_diferentes(self):
         cores = [(0, 255, 255), (255, 0, 0), (0, 0, 255),
@@ -41,6 +63,29 @@ class DetectionTests(unittest.TestCase):
         caixas = script.achar_grades(imagem)
 
         self.assertEqual(len(caixas), 2)
+
+    def test_detecta_caixas_de_cores_diferentes_no_mesmo_frame(self):
+        imagem = np.zeros((720, 1280, 3), dtype=np.uint8)
+        desenhar_grade(imagem, 100, 150, 300, 450, (0, 255, 255))
+        desenhar_grade(imagem, 650, 150, 300, 450, (170, 170, 170))
+
+        caixas = script.achar_grades(imagem)
+
+        self.assertEqual(len(caixas), 2)
+
+    def test_detecta_caixa_pequena_com_cor_de_baixa_saturacao(self):
+        imagem = np.zeros((480, 640, 3), dtype=np.uint8)
+        hsv_cor = np.array([[[15, 30, 150]]], dtype=np.uint8)
+        cor = tuple(int(v) for v in cv2.cvtColor(
+            hsv_cor, cv2.COLOR_HSV2BGR)[0, 0])
+        desenhar_grade(imagem, 120, 100, 200, 180, cor)
+
+        caixas = script.achar_grades(imagem)
+
+        self.assertEqual(len(caixas), 1)
+        x, y, largura, altura = caixas[0]
+        self.assertAlmostEqual(x + largura / 2, 220, delta=12)
+        self.assertAlmostEqual(y + altura / 2, 190, delta=12)
 
     def test_configura_matriz_conforme_orientacao(self):
         colunas, linhas, tamanho, celulas = script.configuracao_grade((0, 0, 400, 300))
@@ -73,6 +118,8 @@ class DetectionTests(unittest.TestCase):
             'frames': 5,
             'borrados': 0,
             'votos_vazia': np.zeros(linhas * colunas),
+            'votos_sem_tampa': np.zeros(linhas * colunas),
+            'votos_casco_quebrado': np.zeros(linhas * colunas),
             'soma_pixels': np.zeros(linhas * colunas),
             'melhor_img': np.zeros((tamanho[1], tamanho[0], 3), dtype=np.uint8),
             'colunas': colunas,
@@ -87,6 +134,34 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(len(registros[0]['posicoes']), 24)
         self.assertEqual(max(p['linha'] for p in registros[0]['posicoes']), 4)
         self.assertEqual(max(p['coluna'] for p in registros[0]['posicoes']), 6)
+
+    def test_classifica_garrafa_marrom_com_gargalo_escuro(self):
+        grade = np.full((600, 400, 3), (55, 68, 85), dtype=np.uint8)
+        celulas = script.gerar_celulas()
+        for indice, (x, y, w, h) in enumerate(celulas):
+            if indice == 0:
+                imagem_celula = criar_celula_marrom(True, centro_x=24, escala=0.65)
+            elif indice == 3:
+                imagem_celula = criar_celula_marrom(True, centro_x=64, escala=0.65)
+            else:
+                imagem_celula = criar_celula_marrom(True)
+            grade[y:y + h, x:x + w] = cv2.resize(
+                imagem_celula, (w, h))
+
+        _, vazias, _, _, _ = script.analisar_grade(grade, celulas)
+
+        self.assertFalse(any(vazias))
+
+    def test_classifica_posicao_vazia_em_grade_de_garrafas_marrons(self):
+        grade = np.full((600, 400, 3), (55, 68, 85), dtype=np.uint8)
+        celulas = script.gerar_celulas()
+        for indice, (x, y, w, h) in enumerate(celulas):
+            grade[y:y + h, x:x + w] = cv2.resize(
+                criar_celula_marrom(indice != 9), (w, h))
+
+        _, vazias, _, _, _ = script.analisar_grade(grade, celulas)
+
+        self.assertEqual([i for i, vazia in enumerate(vazias) if vazia], [9])
 
 
 if __name__ == '__main__':
