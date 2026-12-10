@@ -11,6 +11,11 @@ INDICE_CAMERA = 0
 RESOLUCAO_CAMERA = (1280, 720)
 MOSTRAR_JANELAS = True
 
+# Polígono da pista em coordenadas normalizadas (x, y entre 0 e 1).
+# Exemplo: ((0.08, 0.20), (0.92, 0.20), (0.92, 0.85), (0.08, 0.85)).
+# None mantém a imagem inteira como região de busca.
+ROI_NORMALIZADA = None
+
 # Opcional: cor da caixa em HSV para um material específico.
 # Deixe None para detectar automaticamente caixas coloridas ou cinzas.
 COR_CAIXA_HSV = None  # Exemplo: (30, 80, 40) para verde
@@ -23,6 +28,8 @@ MARGEM_INTERNA = 0.06               # corta a borda da grade (fração do tamanh
 AREA_MINIMA_ABSOLUTA = 10000        # evita confundir ruído pequeno com caixas
 AREA_MINIMA_FRACAO = 0.012          # mínimo relativo à resolução do frame
 MARGEM_BORDA = 5                    # grade encostando na borda do frame = incompleta
+PROPORCAO_MINIMA_GRADE = 0.50
+PROPORCAO_MAXIMA_GRADE = 2.0
 SATURACAO_MINIMA = 35               # ignora áreas neutras; aceita qualquer matiz colorido
 
 FRAMES_SEM_GRADE = 10               # frames sem grade pra encerrar a sessão
@@ -43,9 +50,29 @@ def data_hora_agora():
 
 
 # ============================ ETAPA 2: achar grade ============================
-def achar_grades(img):
+def mascara_regiao(img, roi):
+    """Cria a máscara e os limites da ROI, validando coordenadas normalizadas."""
+    altura, largura = img.shape[:2]
+    if roi is None:
+        return np.full((altura, largura), 255, dtype=np.uint8), (0, 0, largura, altura)
+
+    pontos = np.asarray(roi, dtype=np.float32)
+    if (pontos.ndim != 2 or pontos.shape[1] != 2 or len(pontos) < 3 or
+            not np.isfinite(pontos).all() or
+            np.any(pontos < 0) or np.any(pontos > 1)):
+        raise ValueError('ROI_NORMALIZADA deve conter ao menos 3 pontos entre 0 e 1.')
+
+    pontos_px = np.rint(pontos * (largura - 1, altura - 1)).astype(np.int32)
+    mascara = np.zeros((altura, largura), dtype=np.uint8)
+    cv2.fillPoly(mascara, [pontos_px], 255)
+    x, y, w, h = cv2.boundingRect(pontos_px)
+    return mascara, (x, y, w, h)
+
+
+def achar_grades(img, roi=ROI_NORMALIZADA):
     """Devolve as caixas (x, y, w, h) de todas as grades completas no frame."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mascara_roi, limites_roi = mascara_regiao(img, roi)
     if COR_CAIXA_HSV is not None:
         h, s, v = COR_CAIXA_HSV
         th, ts, tv = TOLERANCIA_HSV
@@ -66,10 +93,11 @@ def achar_grades(img):
     )
     candidatas = []
     for mascara in mascaras:
-        mascara = mascara.copy()
+        mascara = cv2.bitwise_and(mascara, mascara_roi)
         mascara = cv2.morphologyEx(
             mascara, cv2.MORPH_CLOSE, kernelGrade, iterations=2)
         mascara = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernelCelula)
+        mascara = cv2.bitwise_and(mascara, mascara_roi)
         contornos, _ = cv2.findContours(
             mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for c in contornos:
@@ -77,12 +105,18 @@ def achar_grades(img):
             area_caixa = w * h
             proporcao = w / float(h) if h else 0
             if (area_caixa < area_minima or
-                    not 0.4 <= proporcao <= 2.5):
+                    not PROPORCAO_MINIMA_GRADE <= proporcao <= PROPORCAO_MAXIMA_GRADE):
                 continue
-            ocupa_frame = (x <= MARGEM_BORDA and y <= MARGEM_BORDA and
-                           x + w >= largura - MARGEM_BORDA and
-                           y + h >= altura - MARGEM_BORDA)
-            if not ocupa_frame:
+            encosta_frame = (
+                x <= MARGEM_BORDA or y <= MARGEM_BORDA or
+                x + w >= largura - MARGEM_BORDA or
+                y + h >= altura - MARGEM_BORDA)
+            rx, ry, rw, rh = limites_roi
+            encosta_roi = roi is not None and (
+                x <= rx + MARGEM_BORDA or y <= ry + MARGEM_BORDA or
+                x + w >= rx + rw - MARGEM_BORDA or
+                y + h >= ry + rh - MARGEM_BORDA)
+            if not encosta_frame and not encosta_roi:
                 candidatas.append((area_caixa, (x, y, w, h)))
 
     grades = []

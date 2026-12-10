@@ -64,6 +64,30 @@ class DetectionTests(unittest.TestCase):
 
         self.assertEqual(len(caixas), 2)
 
+    def test_roi_restringe_a_busca_a_regiao_configurada(self):
+        imagem = np.zeros((720, 1280, 3), dtype=np.uint8)
+        desenhar_grade(imagem, 200, 150, 300, 450, (0, 255, 255))
+        desenhar_grade(imagem, 800, 150, 300, 450, (255, 0, 0))
+        roi = ((0.1, 0.1), (0.8, 0.1), (0.8, 0.9), (0.1, 0.9))
+
+        caixas = script.achar_grades(imagem, roi=roi)
+
+        self.assertEqual(len(caixas), 1)
+        self.assertLess(caixas[0][0] + caixas[0][2] / 2, 600)
+
+    def test_rejeita_grade_encostada_na_borda_ou_com_proporcao_invalida(self):
+        imagem = np.zeros((720, 1280, 3), dtype=np.uint8)
+        desenhar_grade(imagem, 0, 150, 300, 450, (0, 255, 255))
+        desenhar_grade(imagem, 650, 150, 400, 100, (255, 0, 0))
+
+        self.assertEqual(script.achar_grades(imagem), [])
+
+    def test_roi_invalida_gera_erro_explicito(self):
+        imagem = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        with self.assertRaises(ValueError):
+            script.achar_grades(imagem, roi=((0.1, 0.1), (1.2, 0.2), (0.2, 0.8)))
+
     def test_detecta_caixas_de_cores_diferentes_no_mesmo_frame(self):
         imagem = np.zeros((720, 1280, 3), dtype=np.uint8)
         desenhar_grade(imagem, 100, 150, 300, 450, (0, 255, 255))
